@@ -305,6 +305,36 @@ select{appearance:none;background-image:url("data:image/svg+xml,%3Csvg xmlns='ht
 .add-inline input{flex:1;}
 
 /* ============================================================
+   SAVE FIRST (baby fund schedule) + CUTOFF PLAN
+   ============================================================ */
+.sf-row{display:flex;align-items:center;gap:10px;padding:10px 0;border-top:1px dashed var(--line);}
+.sf-row:first-of-type{border-top:none;}
+.sf-main{flex:1;min-width:0;}
+.sf-main b{font-size:.94rem;}
+.sf-main .sf-sub{font-size:.76rem;color:var(--ink-faint);}
+.sf-amt{font-family:var(--serif);font-weight:600;color:var(--blue);white-space:nowrap;}
+.sf-row.done .sf-amt{color:var(--forest);}
+.sf-row.done .sf-main b{text-decoration:line-through;color:var(--ink-faint);}
+.sf-row.overdue .sf-amt{color:var(--clay);}
+.sf-badge{font-size:.66rem;font-weight:700;letter-spacing:.05em;text-transform:uppercase;padding:3px 9px;border-radius:999px;white-space:nowrap;}
+.sf-badge.due{background:var(--blue-soft);color:var(--blue);}
+.sf-badge.done{background:var(--forest-soft);color:var(--forest);}
+.sf-badge.overdue{background:var(--clay-soft);color:var(--clay);}
+.sf-badge.upcoming{background:var(--paper-2);color:var(--ink-faint);}
+.sf-actions{margin-top:12px;}
+.sf-complete{background:var(--forest-soft);border:1px solid #cfe0d8;border-radius:var(--radius-sm);padding:11px 13px;margin-top:12px;color:var(--forest);font-weight:600;font-size:.9rem;}
+.sf-complete .sf-sub{font-weight:500;font-size:.8rem;color:var(--ink-soft);margin-top:3px;}
+.co-block{border:1px solid var(--line);border-radius:var(--radius-sm);padding:12px 14px;margin-top:12px;background:var(--paper-2);}
+.co-block h4{font-size:.78rem;font-weight:700;letter-spacing:.05em;text-transform:uppercase;color:var(--ink-soft);margin-bottom:4px;display:flex;justify-content:space-between;}
+.co-line{display:flex;justify-content:space-between;gap:10px;font-size:.88rem;padding:5px 0;border-top:1px dashed var(--line);}
+.co-line:first-of-type{border-top:none;}
+.co-line .ca{font-family:var(--serif);font-weight:600;}
+.co-line.total{border-top:1px solid var(--line);font-weight:600;}
+.co-line.save .ca{color:var(--blue);}
+.co-line.pay .ca{color:var(--forest);}
+.co-foot{font-size:.78rem;color:var(--ink-soft);margin-top:12px;line-height:1.5;}
+
+/* ============================================================
    DECIDE
    ============================================================ */
 .verdict{border-radius:var(--radius);padding:18px;margin-top:16px;border:1px solid var(--line);}
@@ -445,6 +475,9 @@ details.fold .fold-body{padding-top:12px;}
       <div class="pill" id="heroPill" style="display:none;"></div>
     </div>
 
+    <!-- SAVE FIRST: the baby fund schedule, filled by renderSaveFirst() -->
+    <div class="card" id="saveFirstCard" style="display:none;"></div>
+
     <!-- QUICK ADD -->
     <div class="card">
       <h2>Add a transaction</h2>
@@ -473,6 +506,9 @@ details.fold .fold-body{padding-top:12px;}
       </div>
       <button class="btn btn-primary" id="txAddBtn">Add transaction</button>
     </div>
+
+    <!-- CUTOFF PLAN: the per-payday budget sheet, filled by renderCutoffPlan() -->
+    <div class="card" id="cutoffPlanCard" style="display:none;"></div>
 
     <!-- 50/30/20 -->
     <div class="card">
@@ -709,7 +745,8 @@ function defaultData(){
       spendGoal:null    // planned monthly spending (Hustle tab)
     },
     transactions: [],   // {id,type,amount,category,date,note}
-    goals: []           // see normalizeGoal() for full shape
+    goals: [],          // see normalizeGoal() for full shape
+    cutoffPlan: null    // per-payday budget + save-first schedule, see normalizeCutoffPlan()
   };
 }
 
@@ -775,7 +812,49 @@ function normalizeGoal(g){
   };
 }
 
+/* The cutoff plan: the per-payday budget sheet plus the save-first schedule.
+   Null when not set up. Schedule items reserve money out of safe-to-spend for
+   their month whether done or not (moved money is gone, pending is spoken for). */
+function normalizeCutoffPlan(p){
+  if(!p || typeof p !== 'object') return null;
+  const pay = p.pay || {};
+  return {
+    target: Math.max(0, num(p.target)),
+    deadline: ISO_DATE.test(p.deadline) ? p.deadline : null,
+    goalId: safeId(p.goalId),
+    boardSeeded: !!p.boardSeeded,
+    pay: {
+      perCutoff: Math.max(0, num(pay.perCutoff)),
+      monthly: Math.max(0, num(pay.monthly)),
+      rate: Math.max(0, num(pay.rate)),
+      lines: (Array.isArray(pay.lines) ? pay.lines : []).map(l => ({
+        name: str(l && l.name).slice(0,40),
+        hours: Math.max(0, num(l && l.hours)),
+        usd: Math.max(0, num(l && l.usd))
+      }))
+    },
+    cutoffs: (Array.isArray(p.cutoffs) ? p.cutoffs : []).map(c => ({
+      day: Math.min(31, Math.max(1, num(c && c.day) || 1)),
+      total: Math.max(0, num(c && c.total)),
+      save: Math.max(0, num(c && c.save)),
+      expenses: (Array.isArray(c && c.expenses) ? c.expenses : []).map(x => ({
+        name: str(x && x.name).slice(0,40),
+        amount: Math.max(0, num(x && x.amount))
+      }))
+    })),
+    schedule: (Array.isArray(p.schedule) ? p.schedule : []).map(s => ({
+      id: safeId(s && s.id),
+      date: (s && ISO_DATE.test(s.date)) ? s.date : todayISO(),
+      amount: Math.max(0, num(s && s.amount)),
+      done: !!(s && s.done),
+      contribId: (s && s.contribId) ? safeId(s.contribId) : null
+    }))
+  };
+}
+
 let state = load();
+seedCutoffPlan();
+seedBoardGoals();
 
 /* The month the Money tab is currently showing ("YYYY-MM"). Defaults to now;
    the ‹ › navigator changes it so you can browse and compare past months. */
@@ -791,12 +870,102 @@ function load(){
       version: 1,
       settings: normalizeSettings(parsed.settings),
       transactions: (Array.isArray(parsed.transactions) ? parsed.transactions : []).map(normalizeTx),
-      goals: (Array.isArray(parsed.goals) ? parsed.goals : []).map(normalizeGoal)
+      goals: (Array.isArray(parsed.goals) ? parsed.goals : []).map(normalizeGoal),
+      cutoffPlan: normalizeCutoffPlan(parsed.cutoffPlan)
     };
   }catch(e){
     console.warn('Could not read saved data, starting fresh.', e);
     return defaultData();
   }
+}
+
+/* One-time seed of the owner's real plan (2026-07-16 sheet). Runs only when no
+   cutoff plan exists yet, so it never overwrites edits or imported data. */
+function seedCutoffPlan(){
+  if(state.cutoffPlan) return;
+  state.cutoffPlan = normalizeCutoffPlan({
+    target: 120000,
+    deadline: '2026-10-05',
+    goalId: 'g_babyfund',
+    pay: {
+      perCutoff: 69020, monthly: 138992, rate: 59.5,
+      lines: [
+        { name:'TAL', hours:54, usd:648 },
+        { name:'True AV', hours:32, usd:512 }
+      ]
+    },
+    cutoffs: [
+      { day:7, total:43700, save:25320, expenses:[
+        {name:'Food', amount:6000}, {name:'Grocery', amount:15000},
+        {name:'Electric', amount:8000}, {name:'Water', amount:1000},
+        {name:'Wifi', amount:1700}, {name:'Jenna', amount:5000},
+        {name:'Monthly Bond', amount:2000}, {name:'Erica Shopping Misc', amount:5000}
+      ]},
+      { day:22, total:30400, save:38620, expenses:[
+        {name:'Food', amount:6000}, {name:'House Amort', amount:10000},
+        {name:'House Gas', amount:1400}, {name:'Car Gas', amount:3500},
+        {name:'Check-up', amount:2500},
+        {name:'Monthly Bond', amount:2000}, {name:'Erica Shopping Misc', amount:5000}
+      ]}
+    ],
+    schedule: [
+      { id:'sf-aug07', date:'2026-08-07', amount:25320, done:false, contribId:null },
+      { id:'sf-aug22', date:'2026-08-22', amount:38620, done:false, contribId:null },
+      { id:'sf-sep07', date:'2026-09-07', amount:25320, done:false, contribId:null },
+      { id:'sf-sep22', date:'2026-09-22', amount:38620, done:false, contribId:null }
+    ]
+  });
+  ensureBabyFundGoal();
+  if(state.settings.monthlyIncome === null) state.settings.monthlyIncome = 138992;
+  save();
+}
+
+/* One-time seed of the post-birth board as sequenced goals (2026-07-16 plan).
+   No deadlines on purpose: phases fund one at a time, so pacing nags would be
+   noise. Runs once per data set; deleting a goal later won't resurrect it. */
+function seedBoardGoals(){
+  const plan = state.cutoffPlan;
+  if(!plan || plan.boardSeeded) return;
+  const board = [
+    { id:'g_buffer', title:'Emergency Buffer', savingsTarget:250000,
+      why:'Phase 0.5, right after the birth. Three months of breathing room. Expenses run about 74K a month, more once the baby costs start; 220K is the floor, 250K is comfortable. This never gets spent into the other goals.' },
+    { id:'g_debt', title:'Debt Payoff', savingsTarget:500000,
+      why:'Phase 1, starts once the buffer is built. Full balance is 500K; a settlement could bring it lower if the accounts qualify. Killing this frees the monthly minimums for everything after.' },
+    { id:'g_aircon', title:'Aircon', savingsTarget:100000,
+      why:'Phase 2. Comfort for the family first, and it sets the real electric load so the solar system gets sized to reality, not guesses.' },
+    { id:'g_solar', title:'Solar Setup', savingsTarget:500000,
+      why:'Phase 3. Size it to the post-aircon bill and get three quotes. If the third floor build changes the roofline, the slab jumps ahead of this.' },
+    { id:'g_homeloan', title:'Home Loan Payoff', savingsTarget:1000000,
+      why:'Phase 4. Every peso paid in returns the loan rate, guaranteed, and finishing it frees the 10K monthly amortization.' },
+    { id:'g_slab', title:'Slab 3rd Floor', savingsTarget:250000,
+      why:'Phase 5, last by design. Pulls ahead of solar only if the roof answer says the build changes the roofline.' }
+  ];
+  board.forEach(b => {
+    if(!state.goals.some(g => g.id === b.id)){
+      state.goals.push(normalizeGoal({ ...b, area:'Finance' }));
+    }
+  });
+  plan.boardSeeded = true;
+  save();
+}
+
+/* The schedule pays into a normal goal, so the Goals tab shows the same fund.
+   Recreated if missing (e.g. deleted by accident) the next time it's needed. */
+function ensureBabyFundGoal(){
+  const plan = state.cutoffPlan; if(!plan) return null;
+  let g = state.goals.find(x => x.id === plan.goalId);
+  if(!g){
+    g = normalizeGoal({
+      id: plan.goalId,
+      title: 'Baby Fund (delivery)',
+      area: 'Finance',
+      savingsTarget: plan.target || 120000,
+      targetDate: '2026-10',
+      why: 'Cash ready before the due date. Funded by the save-first schedule: money moves the day pay lands, before anything else.'
+    });
+    state.goals.unshift(g);
+  }
+  return g;
 }
 
 /* Persist current state. */
@@ -850,6 +1019,31 @@ function monthsToTarget(ym){
    has already been put in. Returns null for goals without both pieces. */
 function goalPacing(g){
   if(!(Number(g.savingsTarget) > 0) || !g.targetDate) return null;
+
+  /* The save-first fund paces by its landing schedule, not by straight-line
+     months: July needs nothing (all committed), August and September need
+     exactly their scheduled landings. Keeps Goals + Hustle honest with the
+     Money tab instead of demanding a generic monthly slice. */
+  const plan = state.cutoffPlan;
+  if(plan && plan.schedule.length && g.id === plan.goalId){
+    const target = Number(g.savingsTarget);
+    const saved  = Number(g.saved) || 0;
+    const thisMonthSaved = (g.contribs||[])
+      .filter(c => monthKey(c.date) === curMonth())
+      .reduce((s,c) => s + (Number(c.amount)||0), 0);
+    const savedBefore = saved - thisMonthSaved;
+    const remainingTotal = Math.max(0, target - saved);
+    const diff = monthsToTarget(g.targetDate);
+    const monthsLeft = diff + 1;
+    const neededThisMonth = plan.schedule
+      .filter(it => monthKey(it.date) === curMonth())
+      .reduce((s,it) => s + it.amount, 0);
+    const status = saved >= target ? 'done' : (monthsLeft <= 0 ? 'overdue' : 'active');
+    const remainingThisMonth = Math.max(0, neededThisMonth - thisMonthSaved);
+    return { target, saved, thisMonthSaved, savedBefore, remainingTotal,
+             diff, monthsLeft, neededThisMonth, remainingThisMonth, status };
+  }
+
   const target = Number(g.savingsTarget);
   const saved  = Number(g.saved) || 0;
   const thisMonthSaved = (g.contribs||[])
@@ -899,11 +1093,21 @@ function computeMoney(mkey){
     }
   }
   const savingsFirst = Math.max(0, Number(state.settings.savingsFirst) || 0);
+  // Save-first reservation: schedule items dated in this month are carved out
+  // of safe-to-spend whether done or not (moved money is gone, pending money
+  // is spoken for). Months with no scheduled landings reserve nothing.
+  const reserved = cutoffReserved(mkey);
   // Monthly income: explicit setting, else fall back to income actually logged this month.
   const incomeSet = state.settings.monthlyIncome !== null && state.settings.monthlyIncome !== '' && !isNaN(state.settings.monthlyIncome);
   const monthlyIncome = incomeSet ? Number(state.settings.monthlyIncome) : earned;
-  const safeToSpend = monthlyIncome - savingsFirst - spent;
-  return { earned, spent, byCat, needs, wants, savingsFirst, monthlyIncome, incomeSet, safeToSpend };
+  const safeToSpend = monthlyIncome - savingsFirst - reserved - spent;
+  return { earned, spent, byCat, needs, wants, savingsFirst, reserved, monthlyIncome, incomeSet, safeToSpend };
+}
+
+/* Sum of save-first schedule amounts that belong to a given "YYYY-MM" month. */
+function cutoffReserved(mkey){
+  const plan = state.cutoffPlan; if(!plan) return 0;
+  return plan.schedule.reduce((s,it) => s + (monthKey(it.date) === mkey ? it.amount : 0), 0);
 }
 
 /* ============================================================================
@@ -927,8 +1131,8 @@ function renderMoney(){
     metaEl.textContent = 'Add income or set a monthly income in Setup to begin.';
   } else {
     metaEl.textContent = over
-      ? `${money(m.spent)} spent · ${money(m.savingsFirst)} set aside`
-      : `${money(m.monthlyIncome)} income − ${money(m.savingsFirst)} savings − ${money(m.spent)} spent`;
+      ? `${money(m.spent)} spent · ${money(m.savingsFirst + m.reserved)} set aside`
+      : `${money(m.monthlyIncome)} income − ${money(m.savingsFirst + m.reserved)} saved first − ${money(m.spent)} spent`;
   }
   const pill = document.getElementById('heroPill');
   if(!m.incomeSet && m.earned > 0){ pill.style.display='inline-block'; pill.textContent='Based on income you logged'; }
@@ -939,7 +1143,7 @@ function renderMoney(){
   const rows = [
     { name:'Needs',   color:'var(--clay)',   val:m.needs,        target:50 },
     { name:'Wants',   color:'var(--blue)',   val:m.wants,        target:30 },
-    { name:'Savings', color:'var(--forest)', val:m.savingsFirst, target:20 }
+    { name:'Savings', color:'var(--forest)', val:m.savingsFirst + m.reserved, target:20 }
   ];
   document.getElementById('bars503020').innerHTML = rows.map(r => {
     const p = (r.val / base) * 100;
@@ -960,7 +1164,7 @@ function renderMoney(){
   /* ---- Summary stats ---- */
   document.getElementById('sumEarned').textContent = money(m.earned);
   document.getElementById('sumSpent').textContent  = money(m.spent);
-  document.getElementById('sumSaved').textContent  = money(m.savingsFirst);
+  document.getElementById('sumSaved').textContent  = money(m.savingsFirst + m.reserved);
 
   /* ---- Category breakdown: pie (donut) + matching bars ---- */
   const cats = Object.entries(m.byCat).sort((a,b)=>b[1]-a[1]);   // [ [cat, amount], ... ]
@@ -1213,7 +1417,17 @@ function renderGoals(){
     /* Timeline pacing — only when there's both a savings target and a deadline. */
     let paceHtml = '';
     const pace = hasTarget ? goalPacing(g) : null;
-    if(pace && pace.status === 'overdue'){
+    const planSF = state.cutoffPlan;
+    const isFund = planSF && planSF.schedule.length && g.id === planSF.goalId;
+    if(isFund && pace && pace.status === 'active' && pace.neededThisMonth === 0){
+      // Schedule says this month is a rest month (e.g. July: all committed).
+      const nextIt = [...planSF.schedule].sort((a,b)=>a.date.localeCompare(b.date)).find(it=>!it.done);
+      paceHtml = `<div class="pace met">
+        <div class="pace-top"><span>🎯 ${monthLabel(g.targetDate)}</span><span>on plan</span></div>
+        <div class="pace-need">${nextIt ? money(nextIt.amount) : money(0)} <span>${nextIt ? 'due ' + sfDate(nextIt.date) : 'all landings done'}</span></div>
+        <div class="pace-sub ok">Nothing due this month by design. The saving starts on the Money tab the day pay lands.</div>
+      </div>`;
+    } else if(pace && pace.status === 'overdue'){
       paceHtml = `<div class="pace over">
         <div class="pace-top"><span>🎯 ${monthLabel(g.targetDate)}</span><span>deadline passed</span></div>
         <div class="pace-need">${money(pace.remainingTotal)} <span>left to finish</span></div>
@@ -1458,9 +1672,104 @@ function runDecide(){
 }
 
 /* ============================================================================
+   RENDER — SAVE FIRST + CUTOFF PLAN (Money tab cards)
+   ============================================================================ */
+function ordDay(n){ const s=['th','st','nd','rd'], v=n%100; return n+(s[(v-20)%10]||s[v]||s[0]); }
+function sfDate(d){ return new Date(d+'T00:00').toLocaleDateString(undefined,{month:'short',day:'numeric'}); }
+
+function renderSaveFirst(){
+  const card = document.getElementById('saveFirstCard');
+  const plan = state.cutoffPlan;
+  if(!plan || !plan.schedule.length){ card.style.display='none'; return; }
+  card.style.display='block';
+
+  const goal = state.goals.find(x => x.id === plan.goalId);
+  const saved = goal ? (Number(goal.saved)||0)
+                     : plan.schedule.reduce((s,it)=> s + (it.done ? it.amount : 0), 0);
+  const target = plan.target || 0;
+  const doneCount = plan.schedule.filter(it=>it.done).length;
+  const w = target > 0 ? Math.min(100, (saved/target)*100) : 0;
+  const today = todayISO();
+  const items = [...plan.schedule].sort((a,b)=>a.date.localeCompare(b.date));
+  const next = items.find(it=>!it.done);
+  const deadline = plan.deadline ? sfDate(plan.deadline) : '';
+
+  const rows = items.map(it => {
+    const overdue = !it.done && it.date < today;
+    const isNext = next && it.id === next.id;
+    const badge = it.done ? '<span class="sf-badge done">done</span>'
+      : overdue ? '<span class="sf-badge overdue">overdue</span>'
+      : isNext  ? '<span class="sf-badge due">next</span>'
+                : '<span class="sf-badge upcoming">upcoming</span>';
+    const sub = it.done ? 'moved (tap to undo)' : 'move it the day pay lands';
+    return `<div class="sf-row ${it.done?'done':''} ${overdue?'overdue':''}"${it.done?` data-sf-undo="${it.id}" style="cursor:pointer;"`:''}>
+      <div class="sf-main"><b>${sfDate(it.date)}</b><div class="sf-sub">${sub}</div></div>
+      <span class="sf-amt">${money(it.amount)}</span>
+      ${badge}
+    </div>`;
+  }).join('');
+
+  const complete = (target > 0 && saved >= target)
+    ? `<div class="sf-complete">Fund complete${deadline?`: ready for ${deadline}`:''} &#10003;${saved>target?`<div class="sf-sub">Buffer started: ${money(saved-target)} beyond the ${money(target)}.</div>`:''}</div>`
+    : '';
+  const btn = next
+    ? `<div class="sf-actions"><button class="btn btn-primary" data-sf-done="${next.id}">I moved ${money(next.amount)} (${sfDate(next.date)})</button></div>`
+    : '';
+
+  const firstDate = items.length ? sfDate(items[0].date) : '';
+  const nowRow = `<div class="sf-row">
+      <div class="sf-main"><b>Now till ${firstDate}</b><div class="sf-sub">stork mode: minimum payments, everything already committed</div></div>
+      <span class="sf-amt"></span>
+      <span class="sf-badge upcoming">now</span>
+    </div>`;
+  const goalRow = `<div class="sf-row">
+      <div class="sf-main"><b>${deadline || 'Goal'}</b><div class="sf-sub">delivery fund ready, she can give birth with the money waiting</div></div>
+      <span class="sf-amt">${money(target)}</span>
+      <span class="sf-badge ${saved>=target?'done':'due'}">${saved>=target?'done':'the goal'}</span>
+    </div>`;
+
+  card.innerHTML = `
+    <h2>The plan till October</h2>
+    <div class="sub">${money(target)} ready by ${deadline || 'the due date'} for the delivery. July is spoken for, so nothing is due there. The saving starts ${firstDate}, the first pay at the new rates: move it the day it lands, before anything else.</div>
+    <div class="prog-head"><span>Saved <b>${money(saved)}</b> of ${money(target)}</span><span>${doneCount} of ${plan.schedule.length} landings</span></div>
+    <div class="prog-track"><div class="prog-fill" style="width:${w}%;background:var(--blue)"></div></div>
+    ${nowRow}${rows}${goalRow}
+    ${complete}${btn}`;
+}
+
+function renderCutoffPlan(){
+  const card = document.getElementById('cutoffPlanCard');
+  const plan = state.cutoffPlan;
+  if(!plan || !plan.cutoffs.length){ card.style.display='none'; return; }
+  card.style.display='block';
+
+  const blocks = plan.cutoffs.map(c => {
+    const lines = c.expenses.map(x =>
+      `<div class="co-line"><span>${escapeHtml(x.name)}</span><span class="ca">${money(x.amount)}</span></div>`).join('');
+    return `<div class="co-block">
+      <h4><span>${ordDay(c.day)} cutoff</span><span>pay ${money(plan.pay.perCutoff)}</span></h4>
+      ${lines}
+      <div class="co-line total"><span>Spending</span><span class="ca">${money(c.total)}</span></div>
+      <div class="co-line save"><span>Save first</span><span class="ca">${money(c.save)}</span></div>
+    </div>`;
+  }).join('');
+
+  const monthlyOut = plan.cutoffs.reduce((s,c)=>s+c.total, 0);
+  const payLines = plan.pay.lines.map(l => `${escapeHtml(l.name)} ${l.hours} hrs &#8594; $${l.usd}`).join(' + ');
+  card.innerHTML = `
+    <h2>Cutoff plan</h2>
+    <div class="sub">Your budget per payday. Pay lands on the 7th and the 22nd.</div>
+    ${blocks}
+    <div class="co-foot">
+      Monthly: ${money(plan.pay.monthly)} in &#183; ${money(monthlyOut)} out &#183; ${money(plan.pay.monthly - monthlyOut)} excess to save.<br>
+      ${payLines} at &#8369;${plan.pay.rate}/$ = ${money(plan.pay.perCutoff)} per cutoff (your bank-arrival rate).
+    </div>`;
+}
+
+/* ============================================================================
    RENDER everything + sync inputs
    ============================================================================ */
-function renderAll(){ renderMoney(); renderGoals(); renderHustle(); renderSummary(); }
+function renderAll(){ renderMoney(); renderSaveFirst(); renderCutoffPlan(); renderGoals(); renderHustle(); renderSummary(); }
 
 function syncSetupInputs(){
   document.getElementById('setCurrency').value = state.settings.currency || '';
@@ -1596,6 +1905,42 @@ document.getElementById('goalAddBtn').addEventListener('click', () => {
   toast('Goal added. One step at a time. 🌿');
 });
 
+/* ---- Save first: mark a landing moved / undo it ---- */
+document.getElementById('saveFirstCard').addEventListener('click', e => {
+  const plan = state.cutoffPlan; if(!plan) return;
+
+  const doneBtn = e.target.closest('[data-sf-done]');
+  if(doneBtn){
+    const it = plan.schedule.find(x => x.id === doneBtn.dataset.sfDone);
+    if(!it || it.done) return;
+    const g = ensureBabyFundGoal(); if(!g) return;
+    const c = { id: uid(), date: todayISO(), amount: it.amount };
+    g.saved = (Number(g.saved)||0) + it.amount;
+    (g.contribs = g.contribs || []).push(c);
+    it.done = true; it.contribId = c.id;
+    save(); renderAll();
+    toast('Saved first. ' + money(it.amount) + ' banked. 🌿');
+    return;
+  }
+
+  const undoRow = e.target.closest('[data-sf-undo]');
+  if(undoRow){
+    const it = plan.schedule.find(x => x.id === undoRow.dataset.sfUndo);
+    if(!it || !it.done) return;
+    if(!confirm('Undo this landing? Its savings-log entry is removed too.')) return;
+    const g = state.goals.find(x => x.id === plan.goalId);
+    if(g && it.contribId){
+      const c = (g.contribs||[]).find(x => x.id === it.contribId);
+      if(c){
+        g.saved = Math.max(0, (Number(g.saved)||0) - (Number(c.amount)||0));
+        g.contribs = g.contribs.filter(x => x.id !== it.contribId);
+      }
+    }
+    it.done = false; it.contribId = null;
+    save(); renderAll(); toast('Landing undone.');
+  }
+});
+
 /* ---- Goals: delegated actions (delete, milestones, savings) ---- */
 document.getElementById('goalsList').addEventListener('click', e => {
   const t = e.target;
@@ -1633,7 +1978,12 @@ document.getElementById('goalsList').addEventListener('click', e => {
     const c = (g.contribs||[]).find(x=>x.id===cid); if(!c) return;
     g.saved = Math.max(0, (Number(g.saved)||0) - (Number(c.amount)||0));
     g.contribs = g.contribs.filter(x=>x.id!==cid);
-    save(); renderGoals(); renderHustle(); toast('Entry removed.');
+    // If this entry backed a save-first landing, the landing reopens.
+    if(state.cutoffPlan){
+      const it = state.cutoffPlan.schedule.find(x => x.contribId === cid);
+      if(it){ it.done = false; it.contribId = null; }
+    }
+    save(); renderGoals(); renderHustle(); renderSaveFirst(); toast('Entry removed.');
     return;
   }
   // Add milestone
@@ -1656,7 +2006,7 @@ document.getElementById('goalsList').addEventListener('click', e => {
     const add = Math.round(amt*100)/100;
     g.saved = (Number(g.saved)||0) + add;
     (g.contribs = g.contribs || []).push({ id: uid(), date: todayISO(), amount: add });  // dated → powers this-month pacing
-    save(); renderGoals(); renderHustle();
+    save(); renderGoals(); renderHustle(); renderSaveFirst();
     toast('Added to savings. Nice progress!');
     return;
   }
@@ -1712,8 +2062,11 @@ function importJSON(file){
         version:1,
         settings: normalizeSettings(parsed.settings),
         transactions: (Array.isArray(parsed.transactions)?parsed.transactions:[]).map(normalizeTx),
-        goals: (Array.isArray(parsed.goals)?parsed.goals:[]).map(normalizeGoal)
+        goals: (Array.isArray(parsed.goals)?parsed.goals:[]).map(normalizeGoal),
+        cutoffPlan: normalizeCutoffPlan(parsed.cutoffPlan)
       };
+      seedCutoffPlan();   // older backups without a plan get it back
+      seedBoardGoals();
       viewMonth = curMonth();
       save(); syncSetupInputs(); syncHustleInputs(); fillTxCategories(); renderAll();
       toast('Data imported. Welcome back.');
@@ -1802,7 +2155,7 @@ function installPWA(){
   if('serviceWorker' in navigator && location.protocol.startsWith('http')){
     try{
       const swCode = `
-        const C='lbp-v1';
+        const C='lbp-v2';
         self.addEventListener('install', e=>{ self.skipWaiting(); });
         self.addEventListener('activate', e=>{ self.clients.claim(); });
         self.addEventListener('fetch', e=>{
@@ -1829,7 +2182,7 @@ function installPWA(){
 function init(){
   // Today label + default date
   document.getElementById('todayLabel').textContent =
-    new Date().toLocaleDateString(undefined, {weekday:'short', month:'long', day:'numeric'});
+    new Date().toLocaleDateString(undefined, {weekday:'short', month:'long', day:'numeric'}) + ' · v2';
   document.getElementById('txDate').value = todayISO();
 
   applyLogo();
@@ -1846,6 +2199,5 @@ function init(){
 }
 init();
 </script>
-<script>if("serviceWorker" in navigator){window.addEventListener("load",function(){navigator.serviceWorker.register("./sw.js").catch(function(){});});}</script>
 </body>
 </html>
